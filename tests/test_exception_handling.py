@@ -10,10 +10,14 @@ the subset that can be triggered for real.
 
 import inspect
 import signal
+import socket
+import ssl
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
+from unittest.mock import Mock
 
 import dns.exception
 import dns.message
@@ -39,10 +43,7 @@ H2 = dns.query.HTTPVersion.HTTP_2
 H3 = dns.query.HTTPVersion.H3
 
 
-def raiser(exc: BaseException) -> Callable[..., NoReturn]:
-    def query(*args: object, **kwargs: object) -> NoReturn:
-        raise exc
-    return query
+QueryError = Exception | type[Exception]
 
 
 class DNSPingRun:
@@ -83,8 +84,8 @@ def run_dnsping(monkeypatch: pytest.MonkeyPatch,
                 run_dnsping_main: Callable[..., DNSPingRun]) -> Callable[..., DNSPingRun]:
     """Run dnsping.main() in-process with one dns.query function raising exc."""
 
-    def run(query_function: str, exc: BaseException, *args: str) -> DNSPingRun:
-        monkeypatch.setattr(dns.query, query_function, raiser(exc))
+    def run(query_function: str, exc: QueryError, *args: str) -> DNSPingRun:
+        monkeypatch.setattr(dns.query, query_function, Mock(side_effect=exc))
         return run_dnsping_main("-s", "127.0.0.1", *args)
 
     return run
@@ -111,97 +112,89 @@ CONNECTION_CLOSED = "Connection closed unexpectedly"
 QUIC_CONNECTION_ERROR = QuicConnectionError(error_code=0, frame_type=0, reason_phrase="closed")
 
 
-class TestDNSPingDoH:
-    """dnsping --doh, where dnspython raises httpx2 exceptions"""
-
-    @pytest.mark.parametrize("exc,message", [
-        (httpx2.ConnectError("no address worked"), "Connection failed"),
-        (httpx2.ConnectTimeout("timed out"), "Request timeout"),
-        (httpx2.ReadTimeout("timed out"), "Read timeout"),
-        (httpx2.WriteTimeout("timed out"), "Connection failed"),
-        (httpx2.StreamError("stream"), "Connection failed"),
-        (httpx2.ProtocolError("protocol"), "Connection failed"),
-        (dns.exception.FormError("bad wire"), "Malformed response"),
-    ], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else None)
-    def test_transient_errors(self, run_dnsping: Callable[..., DNSPingRun], exc: BaseException,
-                              message: str) -> None:
-        result = run_dnsping("https", exc, "--doh")
-        assert result.exit_code == 0, result.stderr
-        assert message in result.stdout
-        assert ALL_LOST in result.stdout
-
-    def test_invalid_response(self, run_dnsping: Callable[..., DNSPingRun]) -> None:
-        result = run_dnsping("https", ValueError("responded with status code 500"), "--doh")
-        assert result.exit_code == 0
-        assert "ERROR: invalid response" in result.stderr
-        assert ALL_LOST in result.stdout
-
-    def test_doh_unavailable(self, run_dnsping: Callable[..., DNSPingRun]) -> None:
-        result = run_dnsping("https", dns.query.NoDOH(), "--doh")
-        assert result.exit_code == 1
-        assert "requires the httpx2, httpcore2 and h2 modules" in result.stderr
+@pytest.mark.parametrize("query,flag,exc,message", [
+    ("tls", "--tls", dns.exception.Timeout, "Request timeout"),
+    ("tls", "--tls", ConnectionResetError(), CONNECTION_CLOSED),
+    ("tls", "--tls", BrokenPipeError(), CONNECTION_CLOSED),
+    ("tls", "--tls", socket.gaierror(), "Name resolution failed"),
+    ("tls", "--tls", ssl.SSLError(), "Connection failed"),
+    ("https", "--doh", httpx2.ConnectError("no address worked"), "Connection failed"),
+    ("https", "--doh", httpx2.ReadTimeout("timed out"), "Read timeout"),
+    ("https", "--http3", H3Error(), CONNECTION_CLOSED),
+    ("quic", "--quic", dns.exception.Timeout, "Request timeout"),
+    ("quic", "--quic", StreamFinishedError(), CONNECTION_CLOSED),
+    ("quic", "--quic", dns.exception.FormError, "Malformed response"),
+])
+def test_transport_retries(run_dnsping: Callable[..., DNSPingRun], query: str, flag: str,
+                           exc: QueryError, message: str) -> None:
+    result = run_dnsping(query, exc, flag, "-c", "2")
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.count(message) == 2
+    assert "2 requests transmitted, 0 responses received" in result.stdout
 
 
-class TestDNSPingDoH3:
-    """dnsping --http3, which goes through aioquic and dnspython's QUIC layer"""
-
-    @pytest.mark.parametrize("exc,message", [
-        (httpx2.WriteTimeout("timed out"), "Connection failed"),
-        (httpx2.StreamError("stream"), "Connection failed"),
-        (httpx2.ProtocolError("protocol"), "Connection failed"),
-        (httpx2.ConnectTimeout("timed out"), "Request timeout"),
-        (UnexpectedEOF(), CONNECTION_CLOSED),
-        (QUIC_CONNECTION_ERROR, CONNECTION_CLOSED),
-        (H3Error(), CONNECTION_CLOSED),
-        (dns.exception.FormError("bad wire"), "Malformed response"),
-    ], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else None)
-    def test_transient_errors(self, run_dnsping: Callable[..., DNSPingRun], exc: BaseException,
-                              message: str) -> None:
-        result = run_dnsping("https", exc, "--http3")
-        assert result.exit_code == 0, result.stderr
-        assert message in result.stdout
-        assert ALL_LOST in result.stdout
-
-    def test_doh3_unavailable(self, run_dnsping: Callable[..., DNSPingRun]) -> None:
-        result = run_dnsping("https", dns.query.NoDOH("DNS-over-HTTP3 is not available."), "--http3")
-        assert result.exit_code == 1
-        assert "DNS-over-HTTP/3 requires the aioquic module" in result.stderr
+@pytest.mark.parametrize("flag", ["--doh", "--http3"])
+@pytest.mark.parametrize("exc,message", [
+    (httpx2.ConnectTimeout("timed out"), "Request timeout"),
+    (httpx2.WriteTimeout("timed out"), "Connection failed"),
+    (httpx2.StreamError("stream"), "Connection failed"),
+    (httpx2.ProtocolError("protocol"), "Connection failed"),
+    (dns.exception.FormError, "Malformed response"),
+], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else None)
+def test_http_errors(run_dnsping: Callable[..., DNSPingRun], flag: str, exc: QueryError, message: str) -> None:
+    result = run_dnsping("https", exc, flag)
+    assert result.exit_code == 0, result.stderr
+    assert message in result.stdout
+    assert ALL_LOST in result.stdout
 
 
-class TestDNSPingDoQ:
-    """dnsping --quic"""
+@pytest.mark.parametrize("query,flag", [("https", "--http3"), ("quic", "--quic")])
+@pytest.mark.parametrize("exc,message", [
+    (ConnectionRefusedError(), "Connection refused"),
+    (UnexpectedEOF(), CONNECTION_CLOSED),
+    (QUIC_CONNECTION_ERROR, CONNECTION_CLOSED),
+])
+@pytest.mark.parametrize("quiet", [False, True])
+def test_quic_errors(run_dnsping: Callable[..., DNSPingRun], query: str, flag: str,
+                     exc: QueryError, message: str, quiet: bool) -> None:
+    result = run_dnsping(query, exc, flag, *(["-q"] if quiet else []))
+    assert result.exit_code == 0, result.stderr
+    assert (message in result.stdout) == (not quiet)
+    assert ALL_LOST in result.stdout
 
-    @pytest.mark.parametrize("exc,message", [
-        (dns.exception.Timeout(), "Request timeout"),
-        (UnexpectedEOF(), CONNECTION_CLOSED),
-        (QUIC_CONNECTION_ERROR, CONNECTION_CLOSED),
-        (StreamFinishedError(), CONNECTION_CLOSED),
-        (dns.exception.FormError("bad wire"), "Malformed response"),
-    ], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else None)
-    def test_transient_errors(self, run_dnsping: Callable[..., DNSPingRun], exc: BaseException,
-                              message: str) -> None:
-        result = run_dnsping("quic", exc, "--quic")
-        assert result.exit_code == 0, result.stderr
-        assert message in result.stdout
-        assert ALL_LOST in result.stdout
 
-    def test_doq_unavailable(self, run_dnsping: Callable[..., DNSPingRun]) -> None:
-        result = run_dnsping("quic", dns.query.NoDOQ(), "--quic")
-        assert result.exit_code == 1
-        assert "DNS-over-QUIC requires the aioquic module" in result.stderr
+@pytest.mark.parametrize("query,flag,exc,message", [
+    ("tls", "--tls", ssl.SSLCertVerificationError("untrusted"), "Certificate verification failed"),
+    ("tls", "--tls", ConnectionRefusedError("refused"), "ERROR: refused"),
+    ("https", "--doh", dns.query.NoDOH, "requires the httpx2, httpcore2 and h2 modules"),
+    ("https", "--http3", dns.query.NoDOH, "DNS-over-HTTP/3 requires the aioquic module"),
+    ("quic", "--quic", dns.query.NoDOQ, "DNS-over-QUIC requires the aioquic module"),
+])
+def test_fatal_transport_errors(run_dnsping: Callable[..., DNSPingRun], query: str, flag: str,
+                                exc: QueryError, message: str) -> None:
+    result = run_dnsping(query, exc, flag)
+    assert result.exit_code == 1
+    assert message in result.stderr
+
+
+def test_doh_invalid_response(run_dnsping: Callable[..., DNSPingRun]) -> None:
+    result = run_dnsping("https", ValueError("responded with status code 500"), "--doh")
+    assert result.exit_code == 0
+    assert "ERROR: invalid response" in result.stderr
+    assert ALL_LOST in result.stdout
 
 
 class TestDNSPingUDP:
     """dnsping over plain UDP"""
 
     def test_malformed_response(self, run_dnsping: Callable[..., DNSPingRun]) -> None:
-        result = run_dnsping("udp", dns.exception.FormError("bad wire"))
+        result = run_dnsping("udp", dns.exception.FormError)
         assert result.exit_code == 0, result.stderr
         assert "Malformed response" in result.stdout
         assert ALL_LOST in result.stdout
 
     def test_malformed_response_quiet(self, run_dnsping: Callable[..., DNSPingRun]) -> None:
-        result = run_dnsping("udp", dns.exception.FormError("bad wire"), "-q")
+        result = run_dnsping("udp", dns.exception.FormError, "-q")
         assert result.exit_code == 0, result.stderr
         assert "Malformed response" not in result.stdout
         assert ALL_LOST in result.stdout
@@ -219,8 +212,8 @@ class TestPingFunction:
         httpx2.ConnectTimeout("timed out"),
         httpx2.ReadTimeout("timed out"),
     ], ids=lambda e: type(e).__name__)
-    def test_doh_connection_failures(self, monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
-        monkeypatch.setattr(dns.query, "https", raiser(exc))
+    def test_doh_connection_failures(self, monkeypatch: pytest.MonkeyPatch, exc: QueryError) -> None:
+        monkeypatch.setattr(dns.query, "https", Mock(side_effect=exc))
         with pytest.raises(ConnectionError, match="Connection failed"):
             ping(PROTO_HTTPS)
 
@@ -230,17 +223,16 @@ class TestPingFunction:
         ("https", PROTO_HTTP3),
         ("quic", PROTO_QUIC),
     ])
-    @pytest.mark.parametrize("exc", [ValueError("bad status"), dns.exception.FormError("bad wire")],
-                             ids=lambda e: type(e).__name__)
+    @pytest.mark.parametrize("exc", [ValueError, dns.exception.FormError])
     def test_invalid_response(self, monkeypatch: pytest.MonkeyPatch, query_function: str, proto: int,
-                              exc: BaseException) -> None:
-        monkeypatch.setattr(dns.query, query_function, raiser(exc))
+                              exc: QueryError) -> None:
+        monkeypatch.setattr(dns.query, query_function, Mock(side_effect=exc))
         result = ping(proto)
         assert result.rcode_text == "Invalid Response"
         assert result.r_lost_percent == 100.0
 
     def test_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(dns.query, "udp", raiser(dns.exception.Timeout()))
+        monkeypatch.setattr(dns.query, "udp", Mock(side_effect=dns.exception.Timeout))
         result = ping(PROTO_UDP)
         assert result.rcode_text == "No Response"
         assert result.r_lost_percent == 100.0
@@ -252,8 +244,8 @@ class TestPingFunction:
         ("quic", PROTO_QUIC, dns.query.NoDOQ),
     ])
     def test_transport_unavailable(self, monkeypatch: pytest.MonkeyPatch, query_function: str, proto: int,
-                                   exc: type[BaseException]) -> None:
-        monkeypatch.setattr(dns.query, query_function, raiser(exc()))
+                                   exc: type[Exception]) -> None:
+        monkeypatch.setattr(dns.query, query_function, Mock(side_effect=exc))
         with pytest.raises(exc):
             ping(proto)
 
@@ -308,7 +300,7 @@ class TestToolsPassServerName:
 
         monkeypatch.setattr(dnsdiag.dns, "ping", fake_ping)
         monkeypatch.setattr(dnseval, "_resolve_server", lambda server: SERVER_IP)
-        monkeypatch.setattr(dnseval.time, "sleep", lambda seconds: None)
+        monkeypatch.setattr(time, "sleep", lambda seconds: None)
         servers = tmp_path / "servers.txt"
         servers.write_text(f"{entry}\n")
         monkeypatch.setattr(sys, "argv", ["dnseval.py", "--quic", "-f", str(servers), "-c", "1", "example.com"])
