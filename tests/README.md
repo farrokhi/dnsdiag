@@ -40,17 +40,9 @@ pip install -r tests/test-requirements.txt
 
 ### dnsping Tests (`test_dnsping_pytest.py`)
 
-Tests DNS ping functionality across multiple resolvers and protocols.
-
-**Test Classes:**
-- `TestBasicFunctionality` - Basic UDP queries and response validation
-- `TestProtocols` - UDP, TCP, TLS, DoH, HTTP3 protocol support
-- `TestRecordTypes` - A, AAAA, MX, TXT record queries
-- `TestEDNSFeatures` - NSID, ECS, DNS Cookies, DNSSEC
-- `TestHostnameConsistency` - IP vs hostname equivalence
-- `TestErrorHandling` - Invalid inputs and error conditions
-- `TestRegressionBugs` - Specific bug fixes validation
-- `TestPerformance` - Response time validation
+These tests check response times, record types, EDNS options and TCP source port
+reuse. `TestProtocols` covers UDP, TCP, DoT, DoH, DoH3 and DoQ. The encrypted
+transport tests include resolver hostnames to exercise SNI.
 
 **Examples:**
 ```bash
@@ -69,15 +61,8 @@ pytest tests/test_dnsping_pytest.py -k "doh"
 
 ### dnstraceroute Tests (`test_dnstraceroute_pytest.py`)
 
-Tests DNS traceroute functionality with IPv4/IPv6 support.
-
-**Test Classes:**
-- `TestBasicFunctionality` - Basic IPv4 and IPv6 traceroute
-- `TestAddressFamilyHandling` - IPv4/IPv6 auto-detection and flags
-- `TestCLIOptions` - Command-line options (-n, -c, -q, etc.)
-- `TestSourceIPValidation` - Source IP address family validation
-- `TestErrorHandling` - Invalid inputs and error conditions
-- `TestRegressionBugs` - IPv6 support (issue #45) and other fixes
+These tests need ICMP socket access. They cover address family selection,
+transport ports, hop limits, quiet mode, source addresses and ASN lookup.
 
 **Examples:**
 ```bash
@@ -91,12 +76,18 @@ pytest tests/test_dnstraceroute_pytest.py -k "ipv6"
 pytest tests/test_dnstraceroute_pytest.py::TestAddressFamilyHandling
 ```
 
+### dnseval Tests (`test_dnseval_pytest.py`)
+
+The live tests check table rows with and without warmup, DNS replies across
+transports, and one JSON object per resolver when reading several servers.
+
 ### Offline Error Handling Tests
 
 These run without network access and are part of the CI unit test job.
 
 `test_cli.py` checks argument errors across all three tools, including
-`dnstraceroute` cases that exit before opening an ICMP socket.
+`dnstraceroute` cases that exit before opening an ICMP socket. The invalid
+resolver hostname cases run separately with the network tests.
 
 `test_exception_handling.py` replaces dnspython's query functions with stubs that
 raise a chosen exception, so every error handler in `dnsping` and
@@ -257,7 +248,7 @@ Test configuration is in `tests/pytest.ini`:
 If tests fail due to network connectivity:
 ```bash
 # Test with specific resolver only
-pytest tests/test_dnsping_pytest.py -k "cloudflare"
+pytest tests/test_dnsping_pytest.py -k "1.1.1.1"
 
 # Increase timeout (via pytest-timeout)
 pip install pytest-timeout
@@ -296,14 +287,16 @@ When adding new tests:
 
 Example:
 ```python
-@pytest.mark.parametrize("resolver,ip", [
-    ('google', '8.8.8.8'),
-    ('cloudflare', '1.1.1.1'),
-])
-def test_basic_query(self, runner, resolver, ip):
-    """Test basic DNS query"""
-    result = runner.run(['-s', ip, 'example.com'])
-    assert result.success
+import pytest
+from cli_tools import assert_clean_exit, run_tool
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("ip", ["8.8.8.8", "1.1.1.1"])
+def test_basic_query(ip: str) -> None:
+    result = run_tool("dnsping.py", "-c", "1", "-s", ip, "example.com")
+    assert_clean_exit(result)
+    assert "1 responses received, 0% lost" in result.stdout
 ```
 
 ## Dependencies

@@ -1,7 +1,15 @@
-"""Argument errors must fail before any query or privileged socket is needed."""
+"""CLI argument and resolver errors that require no privileged sockets."""
 
 import pytest
 from cli_tools import run_tool
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("script", ["dnsping.py", "dnstraceroute.py"])
+def test_invalid_server_address(script: str) -> None:
+    result = run_tool(script, "-c", "1", "-s", "server.invalid", "example.com", timeout=10)
+    assert result.returncode == 1
+    assert "cannot resolve hostname" in result.stderr
 
 
 @pytest.mark.parametrize("script", ["dnsping.py", "dnseval.py", "dnstraceroute.py"])
