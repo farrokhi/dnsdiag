@@ -315,11 +315,13 @@ def main() -> None:
     if src_ip:
         parse_ip_address(src_ip, family=af)
 
-    # Select correct ICMP protocol based on address family
+    # The kernel strips the outer IPv6 header but leaves the IPv4 header.
     if af == socket.AF_INET:
         icmp_proto = socket.getprotobyname('icmp')
+        type_offset, time_exceeded = 20, 11
     else:  # AF_INET6
         icmp_proto = socket.getprotobyname('ipv6-icmp')
+        type_offset, time_exceeded = 0, 3
 
     ttl = 1
     reached = False
@@ -361,33 +363,11 @@ def main() -> None:
                               use_edns=use_edns, want_nsid=want_nsid, server_hostname=server_hostname)
 
             try:  # expect ICMP response
-                packet, curr_addr = icmp_socket.recvfrom(512)
-                # Parse ICMP packet based on address family
-                if af == socket.AF_INET:
-                    # IPv4: IP header (20 bytes) + ICMP header (8 bytes) + IP header (20 bytes) + UDP header
-                    # ICMP Time Exceeded type = 11
-                    if len(packet) > 51:
-                        icmp_type = packet[20]
-                        l4_dst_port = packet[50] << 8 | packet[51]
-                        if icmp_type == 11 and l4_dst_port == dest_port:
-                            curr_addr = curr_addr[0]
-                        else:
-                            curr_addr = None
-                    else:
-                        curr_addr = None
-                else:  # AF_INET6
-                    # IPv6: kernel strips IPv6 header, so we get:
-                    # ICMPv6 header (8 bytes) + Original IPv6 header (40 bytes) + UDP header
-                    # ICMPv6 Time Exceeded type = 3
-                    if len(packet) > 50:
-                        icmp_type = packet[0]
-                        l4_dst_port = packet[50] << 8 | packet[51]
-                        if icmp_type == 3 and l4_dst_port == dest_port:
-                            curr_addr = curr_addr[0]
-                        else:
-                            curr_addr = None
-                    else:
-                        curr_addr = None
+                packet, peer = icmp_socket.recvfrom(512)
+                # Both layouts place the quoted transport header at byte 48.
+                if (len(packet) >= 52 and packet[type_offset] == time_exceeded
+                        and int.from_bytes(packet[50:52], "big") == dest_port):
+                    curr_addr = peer[0]
             except OSError:
                 pass
             except KeyboardInterrupt:

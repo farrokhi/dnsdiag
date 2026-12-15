@@ -1,5 +1,5 @@
 """
-Offline tests for dnstraceroute's AS number and reverse DNS lookups and its use of the working directory.
+Offline tests for dnstraceroute's ICMP replies, lookups and use of the working directory.
 
 dnstraceroute normally runs as root from whatever directory the user is in, so
 it must not load or write anything there. The trace tests run main() in-process
@@ -196,7 +196,7 @@ class FakeIcmpSocket:
 @pytest.fixture
 def trace(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
           tmp_path: Path) -> Iterator[Callable[..., str]]:
-    """Run dnstraceroute.main() in-process for a trace that reaches the server at the first hop."""
+    """Run one hop in-process, reaching the DNS server by default."""
 
     def run(*args: str, resolve: bool = False) -> str:
         no_resolve = [] if resolve else ["-n"]
@@ -213,6 +213,24 @@ def trace(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     previous_sigint = signal.getsignal(signal.SIGINT)
     yield run
     signal.signal(signal.SIGINT, previous_sigint)
+
+
+@pytest.mark.parametrize("server,peer,offset,icmp_type", [
+    (SERVER, OTHER_ADDRESS, 20, 11),
+    ("2001:db8::1", "2001:db8::2", 0, 3),
+])
+@pytest.mark.parametrize("case", ["match", "truncated", "wrong type", "wrong port"])
+def test_icmp_hop(trace: Callable[..., str], monkeypatch: pytest.MonkeyPatch, server: str, peer: str,
+                  offset: int, icmp_type: int, case: str) -> None:
+    packet = bytearray(50)
+    packet[offset] = 0 if case == "wrong type" else icmp_type
+    packet.extend((5354 if case == "wrong port" else 5353).to_bytes(2, "big"))
+    if case == "truncated":
+        packet.pop()
+    monkeypatch.setattr(FakeIcmpSocket, "recvfrom", lambda self, n: (bytes(packet), (peer, 0)))
+    monkeypatch.setattr(dnstraceroute, "ping", lambda *args, **kwargs: (False, None, None))
+    output = trace("-s", server, "-p", "5353")
+    assert (f"1\t{peer} ({peer}) " if case == "match" else "1\t *\n") in output
 
 
 class TestTraceWithAsn:
