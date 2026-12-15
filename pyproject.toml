@@ -92,17 +92,12 @@ ignore_errors = false
 module = ["cymruwhois", "dns.*", "httpx2"]
 ignore_missing_imports = true
 
-[tool.flake8]
-ignore = ["E501", "E741", "E128", "W504"]
-exclude = [".venv"]
-
-[tool.pycodestyle]
-ignore = ["E501", "E741"]
-
 [tool.ruff]
 target-version = "py311"
 
 [tool.ruff.lint]
+# The spacing and blank-line rules (E1, E2, E3) are still in preview.
+preview = true
 # Pin the rule set explicitly so it does not shift when ruff's defaults change.
 # Beyond the E/F/W baseline, only rules we have cleaned up are enabled.
 select = ["E", "F", "W", "I", "EXE001", "PLR0402", "UP024", "FURB188", "SIM117"]

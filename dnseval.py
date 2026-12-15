@@ -37,8 +37,6 @@ import threading
 import time
 
 import dns.flags
-import dns.rcode
-import dns.rdatatype
 import dns.resolver
 
 import dnsdiag.dns

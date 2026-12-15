@@ -35,8 +35,6 @@ import time
 from typing import Any
 
 import dns.edns
-import dns.query
-import dns.rdatatype
 import dns.resolver
 
 import dnsdiag.whois

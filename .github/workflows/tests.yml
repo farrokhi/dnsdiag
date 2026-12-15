@@ -31,16 +31,12 @@ jobs:
       - name: Install linting dependencies
         run: |
           python -m pip install --upgrade pip || exit 1
-          pip install mypy flake8 Flake8-pyproject ruff==0.17.7 || exit 1
+          pip install mypy ruff==0.17.7 || exit 1
           pip install -r requirements.txt || exit 1
 
       - name: Run mypy type checks
         run: |
           mypy dnsdiag/ dnsping.py dnseval.py dnstraceroute.py
-
-      - name: Run flake8 linting
-        run: |
-          flake8 dnsdiag/ dnsping.py dnseval.py dnstraceroute.py
 
       - name: Run ruff linting
         run: |
