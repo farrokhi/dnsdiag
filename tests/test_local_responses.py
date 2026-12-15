@@ -9,8 +9,6 @@ and transports, so the tests also catch changes in what dnspython raises.
 
 import json
 import socket
-import subprocess
-import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -20,12 +18,12 @@ import dns.message
 import dns.name
 import dns.rrset
 import pytest
+from cli_tools import assert_clean_exit, run_tool
 
 import dnsdiag.dns
 import dnstraceroute
 from dnsdiag.dns import PROTO_UDP
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ALL_LOST = "1 requests transmitted, 0 responses received, 100% lost"
 
 # A terminal escape sequence and a line break, which a server can put in any text field
@@ -86,17 +84,6 @@ def nonzero_pad_ecs_reply(wire: bytes) -> bytes:
 
 def truncated_reply(wire: bytes) -> bytes:
     return answer_with_options()(wire)[:-2]
-
-
-def run_tool(script: str, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(PROJECT_ROOT / script), *args],
-                          capture_output=True, text=True, timeout=30)
-
-
-def assert_clean_exit(result: subprocess.CompletedProcess[str]) -> None:
-    output = result.stdout + result.stderr
-    assert "Traceback" not in output, output
-    assert result.returncode == 0, output
 
 
 @pytest.fixture

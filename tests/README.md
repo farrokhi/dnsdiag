@@ -95,6 +95,9 @@ pytest tests/test_dnstraceroute_pytest.py::TestAddressFamilyHandling
 
 These run without network access and are part of the CI unit test job.
 
+`test_cli.py` checks argument errors across all three tools, including
+`dnstraceroute` cases that exit before opening an ICMP socket.
+
 `test_exception_handling.py` replaces dnspython's query functions with stubs that
 raise a chosen exception, so every error handler in `dnsping` and
 `dnsdiag.dns.ping()` is exercised: httpx2 connection and timeout errors on DoH,
@@ -112,7 +115,7 @@ loads nor writes anything in its working directory. It runs the trace loop with 
 fake ICMP socket, so it does not need root.
 
 ```bash
-pytest tests/test_exception_handling.py tests/test_local_responses.py tests/test_whois.py
+uv run --no-sync python -m pytest tests/ -m "not network and not privileged"
 ```
 
 ## Common Usage Patterns
