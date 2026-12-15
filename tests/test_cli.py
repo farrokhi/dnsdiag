@@ -4,6 +4,13 @@ import pytest
 from cli_tools import run_tool
 
 
+@pytest.mark.parametrize("script", ["dnsping.py", "dnstraceroute.py"])
+def test_invalid_server_label(script: str) -> None:
+    result = run_tool(script, "-s", "a..b", "example.com")
+    assert result.returncode == 1
+    assert "invalid address format for hostname a..b" in result.stderr
+
+
 @pytest.mark.network
 @pytest.mark.parametrize("script", ["dnsping.py", "dnstraceroute.py"])
 def test_invalid_server_address(script: str) -> None:

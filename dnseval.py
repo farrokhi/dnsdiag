@@ -79,11 +79,9 @@ def _resolve_server(server: str) -> str | None:
         pass
     try:
         results = socket.getaddrinfo(server, None, socket.AF_UNSPEC, socket.SOCK_DGRAM)
-        if results and len(results[0]) > 4 and results[0][4]:
-            return str(results[0][4][0])
-    except (OSError, IndexError, TypeError):
-        pass
-    return None
+        return str(results[0][4][0])
+    except OSError:
+        return None
 
 
 def usage(exit_code: int = 0) -> None:
@@ -113,16 +111,9 @@ Usage: %s [-ehmvCTXHQ3SD] [-f server-list] [-j output.json] [-c count] [-t type]
     sys.exit(exit_code)
 
 
-def maxlen(names: list[str]) -> int:
-    return max(len(name) for name in names) if names else 0
-
-
 def evaluate_server(server: str, qname: str, rdatatype: str, waittime: int, count: int, proto: int,
                     dst_port: int, src_ip: str | None, use_edns: bool, force_miss: bool, want_dnssec: bool,
                     width: int, color: Colors, verbose: bool, json_output: bool, json_filename: str) -> str:
-    if not server.strip():
-        return ""
-
     server = server.replace(' ', '')
     resolver = _resolve_server(server)
     if resolver is None:
@@ -132,28 +123,12 @@ def evaluate_server(server: str, qname: str, rdatatype: str, waittime: int, coun
         retval = dnsdiag.dns.ping(qname, resolver, dst_port, rdatatype, waittime, count, proto, src_ip,
                                   use_edns=use_edns, force_miss=force_miss, want_dnssec=want_dnssec,
                                   server_hostname=server if server != resolver else None)
-
-    except (KeyboardInterrupt, SystemExit):
-        raise
     except Exception as e:
         return '%s: %s' % (server, e)
 
-    resolver = server.ljust(width + 1)
-    text_flags = flags_to_text(retval.flags)
-    edns_flags_text = dns.flags.edns_to_text(retval.ednsflags)
-    if edns_flags_text:
-        text_flags = " ".join([text_flags, edns_flags_text])
-    else:
-        text_flags = " ".join([text_flags, "--"])
-
+    edns_flags = dns.flags.edns_to_text(retval.ednsflags) or "--"
+    text_flags = f"{flags_to_text(retval.flags)} {edns_flags}"
     s_ttl = str(retval.ttl) if retval.ttl is not None else "N/A"
-
-    if retval.r_lost_percent > 0:
-        l_color = color.O
-    else:
-        l_color = color.N
-
-    output_lines = []
 
     if json_output:
         outer_data = {
@@ -161,7 +136,7 @@ def evaluate_server(server: str, qname: str, rdatatype: str, waittime: int, coun
             'data': {
                 'hostname': qname,
                 'timestamp': str(datetime.datetime.now()),
-                'resolver': resolver.rstrip(),
+                'resolver': server,
                 'r_min': retval.r_min,
                 'r_avg': retval.r_avg,
                 'r_max': retval.r_max,
@@ -177,26 +152,23 @@ def evaluate_server(server: str, qname: str, rdatatype: str, waittime: int, coun
         }
 
         if json_filename == '-':
-            output_lines.append(json.dumps(outer_data))
-        else:
-            with print_lock, open(json_filename, 'a+') as outfile:
-                json.dump(outer_data, outfile)
-                outfile.write('\n')
+            return json.dumps(outer_data)
+        with print_lock, open(json_filename, 'a+') as outfile:
+            json.dump(outer_data, outfile)
+            outfile.write('\n')
+        return ""
 
-    else:
-        result = "%s  %-7.2f  %-7.2f  %-7.2f  %-10.2f  %s%%%-3d%s     %-7s  %-26s  %-12s" % (
-            resolver, retval.r_avg, retval.r_min, retval.r_max, retval.r_stddev, l_color, retval.r_lost_percent,
-            color.N, s_ttl, text_flags, retval.rcode_text)
-        output_lines.append(result.rstrip())
-
-    if verbose and retval.answer and not json_output:
-        ans_index = 1
-        for answer in retval.answer:
+    l_color = color.O if retval.r_lost_percent > 0 else color.N
+    result = "%s  %-7.2f  %-7.2f  %-7.2f  %-10.2f  %s%%%-3d%s     %-7s  %-26s  %-12s" % (
+        server.ljust(width + 1), retval.r_avg, retval.r_min, retval.r_max, retval.r_stddev, l_color,
+        retval.r_lost_percent, color.N, s_ttl, text_flags, retval.rcode_text)
+    output_lines = [result.rstrip()]
+    if verbose and retval.answer:
+        for ans_index, answer in enumerate(retval.answer, 1):
             output_lines.append("Answer %d [ %s%s%s ]" % (ans_index, color.G, answer, color.N))
-            ans_index += 1
         output_lines.append("")
 
-    return "\n".join(output_lines) if output_lines else ""
+    return "\n".join(output_lines)
 
 
 def main() -> None:
@@ -209,8 +181,7 @@ def main() -> None:
     rdatatype = 'A'
     proto = PROTO_UDP
     src_ip = None
-    dst_port = get_default_port(proto)
-    use_default_dst_port = True
+    dst_port: int | None = None
     count = 10
     waittime = 2
     inputfilename: str = ""
@@ -269,8 +240,6 @@ def main() -> None:
             rdatatype = a
         elif o in ("-T", "--tcp"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_TCP, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
         elif o in ("-S", "--srcip"):
             src_ip = parse_ip_address(a)
         elif o in ("-j", "--json"):
@@ -287,30 +256,24 @@ def main() -> None:
             verbose = True
         elif o in ("-X", "--tls"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_TLS, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
         elif o in ("-H", "--doh"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_HTTPS, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
         elif o in ("-Q", "--quic"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_QUIC, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
         elif o in ("-3", "--http3"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_HTTP3, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
         elif o in ("-p", "--port"):
             try:
                 dst_port = int(a)
                 if not (0 < dst_port <= 65535):
                     die(f"ERROR: port must be between 1 and 65535: {a}")
-                use_default_dst_port = False
             except ValueError:
                 die(f"ERROR: invalid port value: {a}")
         elif o in ("--skip-warmup",):
             warmup = False
+
+    if dst_port is None:
+        dst_port = get_default_port(proto)
 
     # validate RR type
     if not dnsdiag.dns.valid_rdatatype(rdatatype):
@@ -340,7 +303,7 @@ def main() -> None:
         # remove blanks, comments, and empty entries
         f = [name.strip() for name in f if name.strip() and not name.strip().startswith('#')]
 
-        width = maxlen(f)
+        width = max(map(len, f), default=0)
         blanks = (width - 5) * ' '
 
         if warmup and not json_output:
@@ -348,8 +311,6 @@ def main() -> None:
             for server in f:
                 if shared.shutdown:
                     break
-                if not server.strip():
-                    continue
                 server = server.replace(' ', '')
                 resolver = _resolve_server(server)
                 if resolver is not None:
@@ -372,16 +333,16 @@ def main() -> None:
 
         max_workers = min(len(f), 10)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_server = {}
+            futures = []
             for server in f:
                 if shared.shutdown:
                     break
                 future = executor.submit(evaluate_server, server, qname, rdatatype, waittime, count, proto,
                                        dst_port, src_ip, use_edns, force_miss, want_dnssec, width, color,
                                        verbose, json_output, json_filename if json_output else '')
-                future_to_server[future] = server
+                futures.append(future)
 
-            for future in future_to_server:
+            for future in futures:
                 if shared.shutdown:
                     break
                 try:

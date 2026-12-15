@@ -244,6 +244,7 @@ class TestPingFunction:
         result = ping(PROTO_UDP)
         assert result.rcode_text == "No Response"
         assert result.r_lost_percent == 100.0
+        assert result.r_min == result.r_avg == result.r_max == result.r_stddev == 0.0
 
     @pytest.mark.parametrize("query_function,proto,exc", [
         ("https", PROTO_HTTPS, dns.query.NoDOH),
@@ -350,7 +351,7 @@ class TestToolsPassServerName:
                                                 flag: str, version: dns.query.HTTPVersion) -> None:
         calls = record_query(monkeypatch, "https")
 
-        result = run_dnsping_main(flag, "-s", SERVER_IP, "-p", "8443")
+        result = run_dnsping_main("-p", "8443", flag, "-s", SERVER_IP)
 
         assert result.exit_code == 0, result.stderr
         expected = {"where": SERVER_IP, "port": 8443, "bootstrap_address": None, "http_version": version}

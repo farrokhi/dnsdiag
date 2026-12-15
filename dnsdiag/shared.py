@@ -92,7 +92,6 @@ def resolve_server_address(dnsserver: str, af: int | None) -> str:
     For IPv6 resolution, uses AI_V4MAPPED so that IPv4 addresses are also returned.
     Dies with an error message on any resolution failure.
     """
-    original = dnsserver
     try:
         ipaddress.ip_address(dnsserver)
         return dnsserver  # already an IP
@@ -100,26 +99,13 @@ def resolve_server_address(dnsserver: str, af: int | None) -> str:
         pass  # hostname — fall through to resolution
 
     try:
-        if af == socket.AF_INET6:
-            results = socket.getaddrinfo(dnsserver, None, af, socket.SOCK_DGRAM,
-                                         flags=socket.AI_V4MAPPED)
-        else:
-            results = socket.getaddrinfo(dnsserver, None, af or socket.AF_UNSPEC, socket.SOCK_DGRAM)
-
-        if not results:
-            die(f'ERROR: cannot resolve hostname: {original}')
-
-        # getaddrinfo returns (family, type, proto, canonname, sockaddr)
-        # sockaddr is (address, port) for IPv4, (address, port, flow, scope) for IPv6
-        sockaddr = results[0][4]
-        if sockaddr and len(sockaddr) >= 1:
-            return str(sockaddr[0])
-        die(f'ERROR: invalid address data for hostname: {original}')
-
-    except (OSError, socket.gaierror) as e:
-        die(f'ERROR: cannot resolve hostname {original}: {e}')
-    except (IndexError, TypeError, ValueError) as e:
-        die(f'ERROR: invalid address format for hostname {original}: {e}')
+        flags = socket.AI_V4MAPPED if af == socket.AF_INET6 else 0
+        results = socket.getaddrinfo(dnsserver, None, af or socket.AF_UNSPEC, socket.SOCK_DGRAM, flags=flags)
+        return str(results[0][4][0])
+    except OSError as e:
+        die(f'ERROR: cannot resolve hostname {dnsserver}: {e}')
+    except ValueError as e:
+        die(f'ERROR: invalid address format for hostname {dnsserver}: {e}')
 
 
 def set_protocol_exclusive(new_proto: int, current_option: str, proto_option_set: str | None) -> tuple[int, str]:
@@ -127,13 +113,6 @@ def set_protocol_exclusive(new_proto: int, current_option: str, proto_option_set
     if proto_option_set is not None:
         die(f"ERROR: cannot use {current_option} with {proto_option_set}")
     return new_proto, current_option
-
-
-def unsupported_feature(feature: str = "") -> None:
-    if feature:
-        die(f"{feature} not available", exit_code=127)
-    else:
-        die("feature not available", exit_code=127)
 
 
 def valid_hostname(hostname: str, allow_underscore: bool = False) -> bool:

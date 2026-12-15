@@ -73,7 +73,6 @@ from dnsdiag.shared import (
     resolve_server_address,
     set_protocol_exclusive,
     setup_signal_handler,
-    unsupported_feature,
     valid_hostname,
 )
 
@@ -141,8 +140,7 @@ def main() -> None:
     show_cookie = False
     dnsserver = None  # do not try to use system resolver by default
     proto = PROTO_UDP
-    dst_port = get_default_port(proto)
-    use_default_dst_port = True
+    dst_port: int | None = None
     src_port = 0
     src_ip = None
     use_edns = False
@@ -154,8 +152,6 @@ def main() -> None:
     show_answer = False
     request_flags = dns.flags.from_text('RD')
     af = None
-    af_ipv4_set = False
-    af_ipv6_set = False
     proto_option_set: str | None = None
     qname = 'wikipedia.org'
 
@@ -237,40 +233,28 @@ def main() -> None:
 
         elif o in ("-T", "--tcp"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_TCP, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
 
         elif o in ("-X", "--tls"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_TLS, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
 
         elif o in ("-H", "--doh"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_HTTPS, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
 
         elif o in ("-Q", "--quic"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_QUIC, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
 
         elif o in ("-3", "--http3"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_HTTP3, o, proto_option_set)
-            if use_default_dst_port:
-                dst_port = get_default_port(proto)
 
         elif o in ("-4", "--ipv4"):
-            if af_ipv6_set:
+            if af == socket.AF_INET6:
                 die("ERROR: cannot specify both -4 and -6")
             af = socket.AF_INET
-            af_ipv4_set = True
 
         elif o in ("-6", "--ipv6"):
-            if af_ipv4_set:
+            if af == socket.AF_INET:
                 die("ERROR: cannot specify both -4 and -6")
             af = socket.AF_INET6
-            af_ipv6_set = True
 
         elif o in ("-e", "--edns"):
             use_edns = True
@@ -302,7 +286,6 @@ def main() -> None:
                 dst_port = int(a)
                 if not (0 < dst_port <= 65535):
                     die(f"ERROR: port must be between 1 and 65535: {a}")
-                use_default_dst_port = False
             except ValueError:
                 die(f"ERROR: invalid port value: {a}")
 
@@ -326,6 +309,9 @@ def main() -> None:
         else:
             usage(1)
 
+    if dst_port is None:
+        dst_port = get_default_port(proto)
+
     if src_ip is not None:
         if af is not None:
             parse_ip_address(src_ip, family=af)
@@ -342,11 +328,10 @@ def main() -> None:
     if dnsserver is None:
         dnsserver = str(dns.resolver.get_default_resolver().nameservers[0])
 
-    dnsserver_hostname = dnsserver  # keep original name for display and SNI
     dnsserver_ip = resolve_server_address(dnsserver, af)
 
     # Use resolved IP for connection, but provide hostname for SNI/certificate validation
-    server_hostname = dnsserver_hostname if dnsserver_hostname != dnsserver_ip else None
+    server_hostname = dnsserver if dnsserver != dnsserver_ip else None
     doh_where, doh_bootstrap = doh_target(dnsserver_ip, server_hostname, dst_port)
 
     response_time = []
@@ -369,8 +354,7 @@ def main() -> None:
         tcp_sock.connect((dnsserver_ip, dst_port))
         tcp_sock.setblocking(False)
 
-    # Display the hostname if it differs from the resolved IP, otherwise just the IP
-    server_display = dnsserver_hostname if dnsserver_hostname != dnsserver_ip else dnsserver_ip
+    server_display = dnsserver
     # Wrap IPv6 addresses in brackets for better readability
     if ':' in server_display and not server_display.startswith('['):
         server_display = f"[{server_display}]"
@@ -426,141 +410,129 @@ def main() -> None:
                     answers = dns.query.tcp(query, dnsserver_ip, timeout=timeout, port=dst_port,
                                             source=src_ip, source_port=src_port)
             elif proto is PROTO_TLS:
-                if hasattr(dns.query, 'tls'):
-                    try:
-                        answers = dns.query.tls(query, dnsserver_ip, timeout=timeout, port=dst_port,
-                                                source=src_ip, source_port=src_port,
-                                                server_hostname=server_hostname)
-                    except dns.exception.Timeout:
-                        if not quiet:
-                            print("Request timeout", flush=True)
-                        continue
-                    except (ConnectionResetError, BrokenPipeError):
-                        if not quiet:
-                            print("Connection closed unexpectedly", flush=True)
-                        continue
-                    except socket.gaierror:
-                        if not quiet:
-                            print("Name resolution failed", flush=True)
-                        continue
-                    except ssl.SSLCertVerificationError as e:
-                        die(f"Certificate verification failed: {e}")
-                    except ssl.SSLError:
-                        if not quiet:
-                            print("Connection failed", flush=True)
-                        continue
-                else:
-                    unsupported_feature("DNS-over-TLS")
+                try:
+                    answers = dns.query.tls(query, dnsserver_ip, timeout=timeout, port=dst_port,
+                                            source=src_ip, source_port=src_port,
+                                            server_hostname=server_hostname)
+                except dns.exception.Timeout:
+                    if not quiet:
+                        print("Request timeout", flush=True)
+                    continue
+                except (ConnectionResetError, BrokenPipeError):
+                    if not quiet:
+                        print("Connection closed unexpectedly", flush=True)
+                    continue
+                except socket.gaierror:
+                    if not quiet:
+                        print("Name resolution failed", flush=True)
+                    continue
+                except ssl.SSLCertVerificationError as e:
+                    die(f"Certificate verification failed: {e}")
+                except ssl.SSLError:
+                    if not quiet:
+                        print("Connection failed", flush=True)
+                    continue
 
             elif proto is PROTO_HTTPS:
-                if hasattr(dns.query, 'https'):
-                    try:
-                        answers = dns.query.https(query, doh_where, timeout=timeout, port=dst_port,
-                                                  source=src_ip, source_port=src_port,
-                                                  bootstrap_address=doh_bootstrap,
-                                                  http_version=dns.query.HTTPVersion.HTTP_2)
-                    except dns.query.NoDOH:
-                        die("ERROR: DNS-over-HTTPS requires the httpx2, httpcore2 and h2 modules")
-                    except httpx2.ConnectError:
-                        # dnspython drops each attempt's error, so this may not be a refusal
-                        if not quiet:
-                            print("Connection failed", flush=True)
-                        continue
-                    except (ConnectionResetError, BrokenPipeError):
-                        if not quiet:
-                            print("Connection closed unexpectedly", flush=True)
-                        continue
-                    except socket.gaierror:
-                        if not quiet:
-                            print("Name resolution failed", flush=True)
-                        continue
-                    except ssl.SSLCertVerificationError as e:
-                        die(f"Certificate verification failed: {e}")
-                    except (ssl.SSLError, httpx2.WriteTimeout, httpx2.StreamError, httpx2.ProtocolError):
-                        if not quiet:
-                            print("Connection failed", flush=True)
-                        continue
-                else:
-                    unsupported_feature("DNS-over-HTTPS (DoH)")
+                try:
+                    answers = dns.query.https(query, doh_where, timeout=timeout, port=dst_port,
+                                              source=src_ip, source_port=src_port,
+                                              bootstrap_address=doh_bootstrap,
+                                              http_version=dns.query.HTTPVersion.HTTP_2)
+                except dns.query.NoDOH:
+                    die("ERROR: DNS-over-HTTPS requires the httpx2, httpcore2 and h2 modules")
+                except httpx2.ConnectError:
+                    # dnspython drops each attempt's error, so this may not be a refusal
+                    if not quiet:
+                        print("Connection failed", flush=True)
+                    continue
+                except (ConnectionResetError, BrokenPipeError):
+                    if not quiet:
+                        print("Connection closed unexpectedly", flush=True)
+                    continue
+                except socket.gaierror:
+                    if not quiet:
+                        print("Name resolution failed", flush=True)
+                    continue
+                except ssl.SSLCertVerificationError as e:
+                    die(f"Certificate verification failed: {e}")
+                except (ssl.SSLError, httpx2.WriteTimeout, httpx2.StreamError, httpx2.ProtocolError):
+                    if not quiet:
+                        print("Connection failed", flush=True)
+                    continue
 
             elif proto is PROTO_HTTP3:
-                if hasattr(dns.query, 'https') and hasattr(dns.query, 'HTTPVersion') and hasattr(dns.query.HTTPVersion, 'H3'):
-                    try:
-                        answers = dns.query.https(query, doh_where, timeout=timeout, port=dst_port,
-                                                  source=src_ip, source_port=src_port,
-                                                  bootstrap_address=doh_bootstrap,
-                                                  http_version=dns.query.HTTPVersion.H3)
-                    except dns.query.NoDOH:
-                        die("ERROR: DNS-over-HTTP/3 requires the aioquic module")
-                    except ConnectionRefusedError:
-                        if not quiet:
-                            print("Connection refused", flush=True)
-                        continue
-                    except (ConnectionResetError, BrokenPipeError):
+                try:
+                    answers = dns.query.https(query, doh_where, timeout=timeout, port=dst_port,
+                                              source=src_ip, source_port=src_port,
+                                              bootstrap_address=doh_bootstrap,
+                                              http_version=dns.query.HTTPVersion.H3)
+                except dns.query.NoDOH:
+                    die("ERROR: DNS-over-HTTP/3 requires the aioquic module")
+                except ConnectionRefusedError:
+                    if not quiet:
+                        print("Connection refused", flush=True)
+                    continue
+                except (ConnectionResetError, BrokenPipeError):
+                    if not quiet:
+                        print("Connection closed unexpectedly", flush=True)
+                    continue
+                except socket.gaierror:
+                    if not quiet:
+                        print("Name resolution failed", flush=True)
+                    continue
+                except ssl.SSLCertVerificationError as e:
+                    die(f"Certificate verification failed: {e}")
+                except (ssl.SSLError, httpx2.WriteTimeout, httpx2.StreamError, httpx2.ProtocolError):
+                    if not quiet:
+                        print("Connection failed", flush=True)
+                    continue
+                except Exception as e:
+                    # Catch QUIC-specific exceptions (UnexpectedEOF, etc.)
+                    if e.__class__.__name__ in ('UnexpectedEOF', 'QuicConnectionError', 'H3Error'):
                         if not quiet:
                             print("Connection closed unexpectedly", flush=True)
                         continue
-                    except socket.gaierror:
-                        if not quiet:
-                            print("Name resolution failed", flush=True)
-                        continue
-                    except ssl.SSLCertVerificationError as e:
-                        die(f"Certificate verification failed: {e}")
-                    except (ssl.SSLError, httpx2.WriteTimeout, httpx2.StreamError, httpx2.ProtocolError):
-                        if not quiet:
-                            print("Connection failed", flush=True)
-                        continue
-                    except Exception as e:
-                        # Catch QUIC-specific exceptions (UnexpectedEOF, etc.)
-                        if e.__class__.__name__ in ('UnexpectedEOF', 'QuicConnectionError', 'H3Error'):
-                            if not quiet:
-                                print("Connection closed unexpectedly", flush=True)
-                            continue
-                        else:
-                            raise
-                else:
-                    unsupported_feature("DNS-over-HTTPS/3 (DoH3)")
+                    else:
+                        raise
 
             elif proto is PROTO_QUIC:
-                if hasattr(dns.query, 'quic'):
-                    try:
-                        answers = dns.query.quic(query, dnsserver_ip, timeout=timeout, port=dst_port,
-                                                 source=src_ip, source_port=src_port,
-                                                 server_hostname=server_hostname)
-                    except dns.query.NoDOQ:
-                        die("ERROR: DNS-over-QUIC requires the aioquic module")
-                    except dns.exception.Timeout:
-                        if not quiet:
-                            print("Request timeout", flush=True)
-                        continue
-                    except ConnectionRefusedError:
-                        if not quiet:
-                            print("Connection refused", flush=True)
-                        continue
-                    except (ConnectionResetError, BrokenPipeError):
+                try:
+                    answers = dns.query.quic(query, dnsserver_ip, timeout=timeout, port=dst_port,
+                                             source=src_ip, source_port=src_port,
+                                             server_hostname=server_hostname)
+                except dns.query.NoDOQ:
+                    die("ERROR: DNS-over-QUIC requires the aioquic module")
+                except dns.exception.Timeout:
+                    if not quiet:
+                        print("Request timeout", flush=True)
+                    continue
+                except ConnectionRefusedError:
+                    if not quiet:
+                        print("Connection refused", flush=True)
+                    continue
+                except (ConnectionResetError, BrokenPipeError):
+                    if not quiet:
+                        print("Connection closed unexpectedly", flush=True)
+                    continue
+                except socket.gaierror:
+                    if not quiet:
+                        print("Name resolution failed", flush=True)
+                    continue
+                except ssl.SSLCertVerificationError as e:
+                    die(f"Certificate verification failed: {e}")
+                except ssl.SSLError:
+                    if not quiet:
+                        print("Connection failed", flush=True)
+                    continue
+                except Exception as e:
+                    # Catch QUIC-specific exceptions
+                    if e.__class__.__name__ in ('UnexpectedEOF', 'QuicConnectionError', 'StreamFinishedError'):
                         if not quiet:
                             print("Connection closed unexpectedly", flush=True)
                         continue
-                    except socket.gaierror:
-                        if not quiet:
-                            print("Name resolution failed", flush=True)
-                        continue
-                    except ssl.SSLCertVerificationError as e:
-                        die(f"Certificate verification failed: {e}")
-                    except ssl.SSLError:
-                        if not quiet:
-                            print("Connection failed", flush=True)
-                        continue
-                    except Exception as e:
-                        # Catch QUIC-specific exceptions
-                        if e.__class__.__name__ in ('UnexpectedEOF', 'QuicConnectionError', 'StreamFinishedError'):
-                            if not quiet:
-                                print("Connection closed unexpectedly", flush=True)
-                            continue
-                        else:
-                            raise
-                else:
-                    unsupported_feature("DNS-over-QUIC (DoQ)")
+                    else:
+                        raise
 
             etime = time.perf_counter()
         except dns.resolver.NoNameservers as e:

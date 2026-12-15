@@ -4,7 +4,13 @@ Test suite for shared module functions
 
 import pytest
 
+from dnsdiag.dns import flags_to_text
 from dnsdiag.shared import set_protocol_exclusive, valid_hostname
+
+
+def test_flag_columns() -> None:
+    assert flags_to_text(0x8180) == "QR -- -- RD RA -- --"
+    assert flags_to_text(0xFFFF) == "QR AA TC RD RA AD CD"
 
 
 class TestHostnameValidation:

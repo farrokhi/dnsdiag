@@ -72,11 +72,6 @@ __license__ = 'BSD'
 __progname__ = os.path.basename(sys.argv[0])
 
 
-def test_import() -> None:
-    #  passing this test means imports were successful
-    pass
-
-
 def usage(exit_code: int = 0) -> None:
     print("""%s version %s
 Usage: %s [-aenqhCxTSQ346] [-s server] [-p port] [-c count] [-t type] [-w wait] hostname
@@ -141,34 +136,25 @@ def expert_report(trace_path: list[str], color_mode: bool) -> None:
 def ping(qname: str, server: str, rdtype: str, proto: int, port: int, ttl: int,
          timeout: int, src_ip: str | None, use_edns: bool, want_nsid: bool,
          server_hostname: str | None = None) -> tuple[bool, float | None, str | None]:
-    reached = False
-    resp_time = None
-    nsid_value = None
-    resp = None
-
     try:
         resp = dnsdiag.dns.ping(qname, server, port, rdtype, timeout, 1, proto, src_ip, use_edns, force_miss=False,
                                 want_dnssec=False, want_nsid=want_nsid, socket_ttl=ttl,
                                 server_hostname=server_hostname)
-
-    except SystemExit:
-        raise
     except Exception as e:
         die(f"unexpected error: {e}")
-    else:
-        if resp and resp.answer:
-            reached = True
-            resp_time = resp.r_max
 
-            # Extract NSID if requested and available
-            if want_nsid and resp.response and resp.response.options:
-                for option in resp.response.options:
-                    if option.otype == dns.edns.OptionType.NSID:
-                        if option.nsid:
-                            nsid_value = nsid_to_text(option.nsid)
-                        break
+    if not resp.answer:
+        return False, None, None
 
-    return reached, resp_time, nsid_value
+    nsid_value = None
+    if want_nsid and resp.response:
+        for option in resp.response.options:
+            if option.otype == dns.edns.OptionType.NSID:
+                if option.nsid:
+                    nsid_value = nsid_to_text(option.nsid)
+                break
+
+    return True, resp.r_max, nsid_value
 
 
 def main() -> None:
@@ -184,8 +170,7 @@ def main() -> None:
     timeout = 2
     dnsserver = None
     proto = PROTO_UDP
-    dest_port = get_default_port(proto)
-    use_default_dest_port = True
+    dest_port: int | None = None
     src_ip = None
     hops = 0
     as_lookup = False
@@ -195,8 +180,6 @@ def main() -> None:
     want_nsid = False
     color_mode = False
     af = None  # auto-detect from server address
-    af_ipv4_set = False
-    af_ipv6_set = False
     proto_option_set: str | None = None
 
     args = None
@@ -249,7 +232,6 @@ def main() -> None:
                 dest_port = int(a)
                 if not (0 < dest_port <= 65535):
                     die(f"ERROR: port must be between 1 and 65535: {a}")
-                use_default_dest_port = False
             except ValueError:
                 die(f"ERROR: invalid port value: {a}")
         elif o in ("-C", "--color"):
@@ -258,26 +240,18 @@ def main() -> None:
             should_resolve = False
         elif o in ("-T", "--tcp"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_TCP, o, proto_option_set)
-            if use_default_dest_port:
-                dest_port = get_default_port(proto)
         elif o in ("-Q", "--quic"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_QUIC, o, proto_option_set)
-            if use_default_dest_port:
-                dest_port = get_default_port(proto)
         elif o in ("-3", "--http3"):
             proto, proto_option_set = set_protocol_exclusive(PROTO_HTTP3, o, proto_option_set)
-            if use_default_dest_port:
-                dest_port = get_default_port(proto)
         elif o in ("-4", "--ipv4"):
-            if af_ipv6_set:
+            if af == socket.AF_INET6:
                 die("ERROR: cannot specify both -4 and -6")
             af = socket.AF_INET
-            af_ipv4_set = True
         elif o in ("-6", "--ipv6"):
-            if af_ipv4_set:
+            if af == socket.AF_INET:
                 die("ERROR: cannot specify both -4 and -6")
             af = socket.AF_INET6
-            af_ipv6_set = True
         elif o in ("-a", "--asn"):
             as_lookup = True
         elif o in ("-e", "--edns"):
@@ -285,6 +259,9 @@ def main() -> None:
         elif o in ("-N", "--nsid"):
             use_edns = True
             want_nsid = True
+
+    if dest_port is None:
+        dest_port = get_default_port(proto)
 
     color = Colors(color_mode)
 
@@ -337,9 +314,6 @@ def main() -> None:
     # Validate source IP address family against the resolved server family
     if src_ip:
         parse_ip_address(src_ip, family=af)
-
-    # At this point dnsserver must be set (either from command line or system resolver)
-    assert dnsserver is not None
 
     # Select correct ICMP protocol based on address family
     if af == socket.AF_INET:

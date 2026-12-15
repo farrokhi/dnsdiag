@@ -31,13 +31,14 @@ from typing import Any
 
 import dns.edns
 import dns.exception
+import dns.flags
 import dns.message
 import dns.query
 import dns.rcode
 import dns.rdataclass
 import httpx2
 
-from dnsdiag.shared import err, random_string, unsupported_feature
+from dnsdiag.shared import err, random_string
 
 # Transport protocols
 PROTO_UDP: int = 0
@@ -162,33 +163,21 @@ def ping(qname: str, server: str, dst_port: int, rdtype: str, timeout: float, co
             elif proto == PROTO_TCP:
                 response = dns.query.tcp(query, server, timeout=timeout, port=dst_port, source=src_ip)
             elif proto == PROTO_TLS:
-                if hasattr(dns.query, 'tls'):
-                    # TODO: DoT fails in the macOS binaries, whose OpenSSL looks for CAs under the build
-                    # machine's Python framework. dnsping.py has the same call. Workaround: SSL_CERT_FILE.
-                    response = dns.query.tls(query, server, timeout, dst_port, src_ip,
-                                             server_hostname=server_hostname)
-                else:
-                    unsupported_feature()
+                # TODO: DoT fails in the macOS binaries, whose OpenSSL looks for CAs under the build
+                # machine's Python framework. dnsping.py has the same call. Workaround: SSL_CERT_FILE.
+                response = dns.query.tls(query, server, timeout, dst_port, src_ip,
+                                         server_hostname=server_hostname)
             elif proto == PROTO_HTTPS:
-                if hasattr(dns.query, 'https'):
-                    response = dns.query.https(query, doh_where, timeout, dst_port, src_ip,
-                                               bootstrap_address=doh_bootstrap,
-                                               http_version=dns.query.HTTPVersion.HTTP_2)
-                else:
-                    unsupported_feature()
+                response = dns.query.https(query, doh_where, timeout, dst_port, src_ip,
+                                           bootstrap_address=doh_bootstrap,
+                                           http_version=dns.query.HTTPVersion.HTTP_2)
             elif proto == PROTO_QUIC:
-                if hasattr(dns.query, 'quic'):
-                    response = dns.query.quic(query, server, timeout, dst_port, src_ip,
-                                              hostname=server_hostname)
-                else:
-                    unsupported_feature()
+                response = dns.query.quic(query, server, timeout, dst_port, src_ip,
+                                          hostname=server_hostname)
             elif proto == PROTO_HTTP3:
-                if hasattr(dns.query, 'https'):
-                    response = dns.query.https(query, doh_where, timeout, dst_port, src_ip,
-                                               bootstrap_address=doh_bootstrap,
-                                               http_version=dns.query.HTTPVersion.H3)
-                else:
-                    unsupported_feature()
+                response = dns.query.https(query, doh_where, timeout, dst_port, src_ip,
+                                           bootstrap_address=doh_bootstrap,
+                                           http_version=dns.query.HTTPVersion.H3)
 
         except (dns.query.NoDOH, dns.query.NoDOQ):
             raise
@@ -241,13 +230,6 @@ def ping(qname: str, server: str, dst_port: int, rdtype: str, timeout: float, co
         retval.r_avg = sum(response_times) / r_received
         if len(response_times) > 1:
             retval.r_stddev = stdev(response_times)
-        else:
-            retval.r_stddev = 0.0
-    else:
-        retval.r_min = 0.0
-        retval.r_max = 0.0
-        retval.r_avg = 0.0
-        retval.r_stddev = 0.0
 
     return retval
 
@@ -261,38 +243,11 @@ def valid_rdatatype(rtype: str) -> bool:
     return True
 
 
-# Standard DNS flags
-_DNS_FLAG_QR = 0x8000
-_DNS_FLAG_AA = 0x0400
-_DNS_FLAG_TC = 0x0200
-_DNS_FLAG_RD = 0x0100
-_DNS_FLAG_RA = 0x0080
-_DNS_FLAG_AD = 0x0020
-_DNS_FLAG_CD = 0x0010
-
-_DNS_FLAGS_BY_TEXT = {
-    'QR': _DNS_FLAG_QR,
-    'AA': _DNS_FLAG_AA,
-    'TC': _DNS_FLAG_TC,
-    'RD': _DNS_FLAG_RD,
-    'RA': _DNS_FLAG_RA,
-    'AD': _DNS_FLAG_AD,
-    'CD': _DNS_FLAG_CD
-}
-
-# Precompute reverse map and sorted order once
-_DNS_FLAGS_BY_VALUE: dict[int, str] = {v: k for k, v in _DNS_FLAGS_BY_TEXT.items()}
-_DNS_FLAGS_ORDER: list[tuple[int, str]] = sorted(_DNS_FLAGS_BY_VALUE.items(), reverse=True)
+_FLAG_COLUMNS = ("QR", "AA", "TC", "RD", "RA", "AD", "CD")
 
 
 def flags_to_text(flags: int) -> str:
-    text_flags = []
-    for k, v in _DNS_FLAGS_ORDER:
-        if (flags & k) != 0:
-            text_flags.append(v)
-        else:
-            text_flags.append('--')
-    return ' '.join(text_flags)
+    return ' '.join(name if flags & dns.flags.Flag[name] else '--' for name in _FLAG_COLUMNS)
 
 
 def escape_text(text: str) -> str:
