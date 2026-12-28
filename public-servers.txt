@@ -283,4 +283,33 @@
 116.203.32.217
 2a01:4f8:1c1b:44aa::32:217
 
+## PortoDNS
+# Protective DNS resolver that blocks known malware and phishing domains
+# Does not keep logs of DNS queries
+# Website: https://portodns.com/
+# DNSSEC: YES | ECS: NO | EDE: YES
+# Protocols: UDP, TCP, DoT, DoH, DoH3, DoQ
+# DoT: dns.portodns.com (port 853)
+# DoH: https://dns.portodns.com/dns-query
+# DoQ: dns.portodns.com (port 853)
+94.101.4.4
+94.101.5.5
+2a13:5d40:4::4
+2a13:5d40:5::5
+# Not live yet: standard-plus (ECS off)
+# 94.101.4.14
+# 94.101.5.15
+# 2a13:5d40:4::14
+# 2a13:5d40:5::15
+# Not live yet: ecs (ECS on)
+# 94.101.4.24
+# 94.101.5.25
+# 2a13:5d40:4::24
+# 2a13:5d40:5::25
+# Not live yet: ecs-plus (ECS on)
+# 94.101.4.34
+# 94.101.5.35
+# 2a13:5d40:4::34
+# 2a13:5d40:5::35
+
 
