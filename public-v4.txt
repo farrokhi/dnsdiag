@@ -146,6 +146,7 @@
 
 ## PortoDNS
 # Protective DNS with malware and phishing blocking
+# Website: https://portodns.com/
 94.101.4.4
 94.101.5.5
 # Not live yet: standard-plus
