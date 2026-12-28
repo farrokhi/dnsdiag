@@ -149,12 +149,11 @@
 # Website: https://portodns.com/
 94.101.4.4
 94.101.5.5
+94.101.4.24
+94.101.5.25
 # Not live yet: standard-plus
 # 94.101.4.14
 # 94.101.5.15
-# Not live yet: ecs
-# 94.101.4.24
-# 94.101.5.25
 # Not live yet: ecs-plus
 # 94.101.4.34
 # 94.101.5.35
